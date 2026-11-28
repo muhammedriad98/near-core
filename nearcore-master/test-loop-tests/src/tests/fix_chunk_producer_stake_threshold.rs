@@ -1,0 +1,52 @@
+use crate::setup::builder::TestLoopBuilder;
+use crate::utils::validators::get_epoch_all_validators;
+use near_chain_configs::test_genesis::ValidatorsSpec;
+use near_o11y::testonly::init_test_logger;
+use near_primitives::test_utils::create_test_signer;
+use near_primitives::types::{AccountId, AccountInfo, Balance};
+
+#[test]
+fn slow_test_fix_cp_stake_threshold() {
+    init_test_logger();
+
+    let epoch_length = 10;
+    let accounts =
+        (0..6).map(|i| format!("test{}", i).parse().unwrap()).collect::<Vec<AccountId>>();
+    let num_shards: u64 = 6;
+    let validators = vec![
+        AccountInfo {
+            account_id: accounts[0].clone(),
+            public_key: create_test_signer(accounts[0].as_str()).public_key(),
+            amount: Balance::from_near(30 * 62500),
+        },
+        AccountInfo {
+            account_id: accounts[1].clone(),
+            public_key: create_test_signer(accounts[1].as_str()).public_key(),
+            amount: Balance::from_near(30 * 62500),
+        },
+        AccountInfo {
+            account_id: accounts[2].clone(),
+            public_key: create_test_signer(accounts[2].as_str()).public_key(),
+            // cp min stake ratio was `(1 / 62500) / num_shards` before the fix
+            // stake is right at threshold, and proposal should not be approved
+            amount: Balance::from_near(u128::from((30 + 30) * 62500 / 62500 / num_shards)),
+        },
+        AccountInfo {
+            account_id: accounts[3].clone(),
+            public_key: create_test_signer(accounts[3].as_str()).public_key(),
+            // stake is above threshold, so proposal should be approved
+            amount: Balance::from_near(u128::from((30 + 30) * 62500 / 62500 / num_shards + 1)),
+        },
+    ];
+    let validators_spec = ValidatorsSpec::raw(validators, 5, 5, 5);
+    let env = TestLoopBuilder::new()
+        .epoch_length(epoch_length)
+        .num_shards(num_shards as usize)
+        .validators_spec(validators_spec)
+        .add_user_accounts(&accounts, Balance::from_near(1_000_000))
+        .build();
+
+    let client = env.node(0).client();
+    let validators = get_epoch_all_validators(client);
+    assert_eq!(validators, vec![String::from("test0"), String::from("test1")]);
+}

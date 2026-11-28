@@ -1,0 +1,7 @@
+# CODEOWNERS: https://help.github.com/articles/about-codeowners/
+
+* @near/nearcore-codeowners
+
+chain/jsonrpc/openapi/openapi.json @near/nearcore-codeowners @frol
+chain/jsonrpc-primitives/ @near/nearcore-codeowners @near/devex
+core/primitives/src/views.rs @near/nearcore-codeowners @near/devex
