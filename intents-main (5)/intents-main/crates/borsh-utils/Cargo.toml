@@ -1,0 +1,19 @@
+lints.workspace = true
+
+[package]
+name = "defuse-borsh-utils"
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+array-util.workspace = true
+borsh.workspace = true
+impl-tools.workspace = true
+
+[features]
+schema = ["borsh/unstable__schema"]
+
+[dev-dependencies]
+borsh = { workspace = true, features = ["derive"] }

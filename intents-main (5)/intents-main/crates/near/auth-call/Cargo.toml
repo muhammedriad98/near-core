@@ -1,0 +1,10 @@
+lints.workspace = true
+
+[package]
+name = "defuse-auth-call"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+
+[dependencies]
+near-sdk.workspace = true

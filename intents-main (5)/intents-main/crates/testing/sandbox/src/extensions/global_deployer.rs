@@ -1,0 +1,134 @@
+use anyhow::Result;
+use defuse_digest::{Digest, sha2::Sha256};
+use defuse_global_deployer::{
+    AsHex, AsWrap, State as DeployerState,
+    client::{GlobalDeployerContract, GlobalDeployerContractClient},
+};
+use near_kit::{
+    AccountIdRef, Gas, NearToken, SigningNear, protocol::GlobalContractId, rpc::CheckedOutcome,
+};
+
+use crate::{extensions::FnCallTransaction, nep616::DeployDeterministicAccountExt};
+
+pub use defuse_global_deployer as contract;
+
+pub trait GDDeployerExt: Sized {
+    /// Deploy a new `global-deployer` instance via `StateInit`.
+    async fn deploy_gd_instance(
+        &self,
+        global_contract_id: GlobalContractId,
+        state: DeployerState<'_>,
+    ) -> Result<GlobalDeployerContractClient<Self>>;
+}
+
+impl GDDeployerExt for SigningNear {
+    async fn deploy_gd_instance(
+        &self,
+        global_contract_id: GlobalContractId,
+        state: DeployerState<'_>,
+    ) -> Result<GlobalDeployerContractClient<Self>> {
+        Ok(self.contract::<GlobalDeployerContract>(
+            self.deploy_deterministic_account(
+                global_contract_id,
+                state.as_storage(),
+                NearToken::ZERO,
+            )
+            .await?,
+        ))
+    }
+}
+
+pub trait GlobalDeployerExt {
+    async fn gd_approve_and_deploy(
+        &self,
+        target: impl AsRef<AccountIdRef>,
+        old_hash: impl Into<[u8; 32]>,
+        new_code: &[u8],
+    ) -> Result<CheckedOutcome>;
+
+    async fn gd_approve(
+        &self,
+        target: impl AsRef<AccountIdRef>,
+        old_hash: impl Into<[u8; 32]>,
+        new_hash: impl Into<[u8; 32]>,
+    ) -> Result<CheckedOutcome>;
+
+    async fn gd_deploy(
+        &self,
+        target: impl AsRef<AccountIdRef>,
+        code: &[u8],
+        deposit: NearToken,
+    ) -> Result<CheckedOutcome>;
+
+    async fn gd_transfer_ownership(
+        &self,
+        target: impl AsRef<AccountIdRef>,
+        new_owner: impl AsRef<AccountIdRef>,
+    ) -> anyhow::Result<CheckedOutcome>;
+}
+
+impl GlobalDeployerExt for SigningNear {
+    async fn gd_approve_and_deploy(
+        &self,
+        target: impl AsRef<AccountIdRef>,
+        old_hash: impl Into<[u8; 32]>,
+        new_code: &[u8],
+    ) -> Result<CheckedOutcome> {
+        let code = new_code.to_vec();
+
+        self.transaction(target.as_ref())
+            .add_action(GlobalDeployerContract::gd_approve(
+                AsHex(old_hash.into()),
+                AsHex(Sha256::digest(&code).into()),
+            ))
+            .add_action(
+                GlobalDeployerContract::gd_deploy(AsWrap::new(code))
+                    .deposit(NearToken::from_near(50))
+                    .gas(Gas::from_tgas(290)),
+            )
+            .await?
+            .checked()
+            .map_err(Into::into)
+    }
+
+    async fn gd_approve(
+        &self,
+        target: impl AsRef<AccountIdRef>,
+        old_hash: impl Into<[u8; 32]>,
+        new_hash: impl Into<[u8; 32]>,
+    ) -> Result<CheckedOutcome> {
+        self.fn_call(
+            target.as_ref(),
+            GlobalDeployerContract::gd_approve(AsHex(old_hash.into()), AsHex(new_hash.into())),
+        )
+        .await
+    }
+
+    async fn gd_deploy(
+        &self,
+        target: impl AsRef<AccountIdRef>,
+        code: &[u8],
+        deposit: NearToken,
+    ) -> Result<CheckedOutcome> {
+        let code = code.to_vec();
+        self.fn_call(
+            target.as_ref(),
+            GlobalDeployerContract::gd_deploy(AsWrap::new(code))
+                .deposit(deposit)
+                .gas(Gas::from_tgas(290)),
+        )
+        .await
+    }
+
+    async fn gd_transfer_ownership(
+        &self,
+        target: impl AsRef<AccountIdRef>,
+        new_owner: impl AsRef<AccountIdRef>,
+    ) -> anyhow::Result<CheckedOutcome> {
+        self.fn_call(
+            target.as_ref(),
+            GlobalDeployerContract::gd_transfer_ownership(new_owner.as_ref()),
+        )
+        .await
+    }
+}

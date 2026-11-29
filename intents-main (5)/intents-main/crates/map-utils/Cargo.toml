@@ -1,0 +1,18 @@
+lints.workspace = true
+
+[package]
+name = "defuse-map-utils"
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lib]
+doctest = true
+
+[dependencies]
+impl-tools.workspace = true
+near-sdk = { workspace = true, optional = true }
+
+[features]
+near = ["dep:near-sdk"]

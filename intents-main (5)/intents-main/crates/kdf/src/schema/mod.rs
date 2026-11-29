@@ -1,0 +1,155 @@
+//! Derivation schema.
+
+#[cfg(feature = "borsh")]
+pub mod borsh;
+#[cfg(feature = "digest")]
+pub mod digest;
+#[cfg(feature = "hex")]
+pub mod hex;
+
+mod additive;
+mod reduce;
+
+pub use self::{additive::*, reduce::*};
+
+use std::{rc::Rc, sync::Arc};
+
+use impl_tools::autoimpl;
+
+/// A generic closure that can used for public key
+/// [derivation](crate::DeriveExt::derive_public_key) and its
+/// [intermediary steps](crate::DeriveExt::with_schema).
+#[autoimpl(for<T: trait + ?Sized> &T, &mut T, Box<T>, Rc<T>, Arc<T>)]
+pub trait Schema<P> {
+    /// [Derivation](Schema::derive) output.
+    type Output;
+
+    /// Derive output for given `path`.
+    fn derive(&self, path: P) -> Self::Output;
+}
+
+/// Derive adaptor for [`Schema`] and [`DeriveSigner`](crate::DeriveSigner).
+///
+/// See [`.with_schema()`](crate::DeriveExt::with_schema).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct WithSchema<O, I> {
+    pub(crate) outer: O,
+    pub(crate) inner: I,
+}
+
+impl<O, I> WithSchema<O, I> {
+    #[must_use]
+    #[inline]
+    pub const fn new(outer: O, inner: I) -> Self {
+        Self { outer, inner }
+    }
+}
+
+impl<P, O, I> Schema<P> for WithSchema<O, I>
+where
+    I: Schema<P>,
+    O: Schema<I::Output>,
+{
+    type Output = O::Output;
+
+    #[inline]
+    fn derive(&self, path: P) -> Self::Output {
+        self.outer.derive(self.inner.derive(path))
+    }
+}
+
+/// No-op identity adator for [`Schema`].
+///
+/// ```rust
+/// use defuse_kdf::schema::{Schema, Identity};
+///
+/// assert_eq!(Identity.derive(42), 42);
+/// ```
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Identity;
+
+impl<T> Schema<T> for Identity {
+    type Output = T;
+
+    #[inline]
+    fn derive(&self, path: T) -> T {
+        path
+    }
+}
+
+/// Adaptor for creating [`Schema`] from a closure.
+///
+/// ```rust
+/// use defuse_kdf::schema::{Schema, SchemaFn};
+///
+/// let schema = SchemaFn::new(|v| v + 2);
+///
+/// assert_eq!(schema.derive(3), 5);
+/// ```
+#[derive(Debug, Clone, Copy)]
+pub struct SchemaFn<F>(F);
+
+impl<F> SchemaFn<F> {
+    #[inline]
+    pub const fn new(f: F) -> Self {
+        Self(f)
+    }
+}
+
+impl<P, F, O> Schema<P> for SchemaFn<F>
+where
+    F: Fn(P) -> O,
+{
+    type Output = O;
+
+    #[inline]
+    fn derive(&self, path: P) -> Self::Output {
+        (self.0)(path)
+    }
+}
+
+/// [`Schema`] adaptor that always uses the same path by cloning it.
+///
+/// ```rust
+/// use defuse_kdf::schema::{Value, Schema};
+///  
+/// let schema = Value::new("abc");
+///
+/// assert_eq!(schema.derive(()), "abc");
+/// ```
+#[derive(Debug, Clone, Copy)]
+pub struct Value<P>(P);
+
+impl<P> Value<P> {
+    #[inline]
+    pub const fn new(path: P) -> Self {
+        Self(path)
+    }
+
+    #[inline]
+    pub fn into_inner(self) -> P {
+        self.0
+    }
+}
+
+impl<P> Schema<()> for Value<P>
+where
+    P: Clone,
+{
+    type Output = P;
+
+    #[inline]
+    fn derive(&self, _path: ()) -> Self::Output {
+        self.0.clone()
+    }
+}
+
+impl<P> AsRef<P> for Value<P> {
+    #[inline]
+    fn as_ref(&self) -> &P {
+        &self.0
+    }
+}
+
+/// Boxed [`Schema`]
+pub type BoxSchema<'a, P, O> = Box<dyn Schema<P, Output = O> + 'a>;

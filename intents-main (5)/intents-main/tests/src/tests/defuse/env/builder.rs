@@ -1,0 +1,194 @@
+use defuse_fees::Pips;
+use defuse_sandbox::{
+    extensions::{
+        defuse::{
+            Defuse, DefuseDeployerExt,
+            contract::{
+                Role,
+                config::{DefuseConfig, RolesConfig},
+            },
+            core::fees::FeesConfig,
+        },
+        poa::{PoaFactoryClient, PoaFactoryDeployerExt, contract::Role as POAFactoryRole},
+        wnear::{WNearDeployerExt, WNearExt},
+    },
+    kit::{AccountId, AccountIdRef, NearToken, SigningNear},
+};
+use defuse_test_utils::wasms::{DEFUSE_WASM, POA_FACTORY_WASM, WNEAR_WASM};
+use futures::FutureExt;
+
+use crate::tests::defuse::env::Env;
+
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug)]
+pub struct EnvBuilder {
+    fee: Pips,
+    fee_collector: Option<AccountId>,
+
+    // roles
+    roles: RolesConfig,
+    self_as_super_admin: bool,
+    deployer_as_super_admin: bool,
+
+    defuse_name: String,
+    defuse_wasm: Vec<u8>,
+
+    poa_factory_name: String,
+}
+
+impl Default for EnvBuilder {
+    fn default() -> Self {
+        Self {
+            fee: Pips::ZERO,
+            fee_collector: None, // self
+            roles: RolesConfig::default(),
+            self_as_super_admin: false,
+            deployer_as_super_admin: false,
+            defuse_name: "defuse".to_string(),
+            defuse_wasm: DEFUSE_WASM.clone(),
+            poa_factory_name: "poa-factory".to_string(),
+        }
+    }
+}
+
+impl EnvBuilder {
+    pub const fn fee(mut self, fee: Pips) -> Self {
+        self.fee = fee;
+        self
+    }
+
+    pub fn fee_collector(mut self, fee_collector: AccountId) -> Self {
+        self.fee_collector = Some(fee_collector);
+        self
+    }
+
+    pub fn super_admin(mut self, super_admin: AccountId) -> Self {
+        self.roles.super_admins.insert(super_admin);
+        self
+    }
+
+    pub const fn self_as_super_admin(mut self) -> Self {
+        self.self_as_super_admin = true;
+        self
+    }
+
+    pub const fn deployer_as_super_admin(mut self) -> Self {
+        self.deployer_as_super_admin = true;
+        self
+    }
+
+    pub fn admin(mut self, role: Role, admin: AccountId) -> Self {
+        self.roles.admins.entry(role).or_default().insert(admin);
+        self
+    }
+
+    pub fn grantee(mut self, role: Role, grantee: AccountId) -> Self {
+        self.roles.grantees.entry(role).or_default().insert(grantee);
+        self
+    }
+
+    pub fn defuse_name(mut self, name: impl Into<String>) -> Self {
+        self.defuse_name = name.into();
+        self
+    }
+
+    pub fn poa_factory_name(mut self, name: impl Into<String>) -> Self {
+        self.poa_factory_name = name.into();
+        self
+    }
+
+    pub fn legacy(mut self) -> Self {
+        use defuse_test_utils::wasms::DEFUSE_LEGACY_WASM;
+
+        self.defuse_wasm = DEFUSE_LEGACY_WASM.clone();
+        self
+    }
+
+    #[cfg(feature = "imt")]
+    pub fn imt(mut self) -> Self {
+        use defuse_test_utils::wasms::DEFUSE_FAR_WASM;
+
+        self.defuse_wasm = DEFUSE_FAR_WASM.clone();
+        self
+    }
+
+    async fn deploy_defuse(
+        &self,
+        name: &str,
+        root: &SigningNear,
+        wnear: impl AsRef<AccountIdRef>,
+    ) -> SigningNear {
+        root.deploy_defuse(
+            name,
+            DefuseConfig {
+                wnear_id: wnear.as_ref().into(),
+                fees: FeesConfig {
+                    fee: self.fee,
+                    fee_collector: self
+                        .fee_collector
+                        .as_ref()
+                        .unwrap_or_else(|| root.account_id())
+                        .clone(),
+                },
+                roles: self.roles.clone(),
+            },
+            self.defuse_wasm.clone(),
+        )
+        .await
+    }
+
+    fn grant_roles(&mut self, root: impl AsRef<AccountIdRef>) {
+        if self.self_as_super_admin {
+            self.roles
+                .super_admins
+                .insert(root.as_ref().sub_account(&self.defuse_name).unwrap());
+        }
+
+        if self.deployer_as_super_admin {
+            self.roles.super_admins.insert(root.as_ref().into());
+        }
+    }
+
+    pub async fn build(mut self, root: SigningNear) -> Env {
+        self.grant_roles(root.account_id());
+
+        let (poa_factory, (wnear, defuse_near)) =
+            futures::join!(self.deploy_poa_factory(&root), async {
+                let wnear = root.deploy_wrap_near("wnear", WNEAR_WASM.clone()).await;
+                let (defuse_near, _) = futures::try_join!(
+                    self.deploy_defuse(&self.defuse_name, &root, wnear.contract_id())
+                        .map(Ok),
+                    root.near_deposit(wnear.contract_id(), NearToken::from_near(100))
+                )
+                .unwrap();
+                (wnear, defuse_near)
+            });
+        let defuse = root.contract::<Defuse>(defuse_near.account_id());
+
+        Env {
+            root,
+            defuse_near,
+            wnear,
+            defuse,
+            poa_factory,
+        }
+    }
+
+    async fn deploy_poa_factory(&self, root: &SigningNear) -> PoaFactoryClient<SigningNear> {
+        let root_id = root.account_id();
+        root.deploy_poa_factory(
+            &self.poa_factory_name,
+            [root.account_id().clone()],
+            [
+                (POAFactoryRole::TokenDeployer, [root_id.clone()]),
+                (POAFactoryRole::TokenDepositer, [root_id.clone()]),
+            ],
+            [
+                (POAFactoryRole::TokenDeployer, [root_id.clone()]),
+                (POAFactoryRole::TokenDepositer, [root_id.clone()]),
+            ],
+            POA_FACTORY_WASM.clone(),
+        )
+        .await
+    }
+}
